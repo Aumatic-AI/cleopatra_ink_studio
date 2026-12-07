@@ -7,6 +7,7 @@ import {
   buildCompositePrompt,
   buildCompositePromptForComplexAnatomy,
   classifySurface,
+  isSurfaceType,
 } from "@/lib/prompts-test";
 import type { OverlayPosition } from "@/lib/prompts-test";
 import { startJob, setSlot } from "@/lib/generation-jobs";
@@ -100,7 +101,7 @@ export async function POST(req: NextRequest) {
   // tattooImageUrl / bodyPhotoUrl / compositeUrl are already-hosted Supabase
   // URLs — the browser uploads them directly before calling this route,
   // since uploading TO Supabase from this server is unreliable.
-  const { sessionId, tattooImageUrl, bodyPhotoUrl, compositeUrl, placementText, overlay: rawOverlay } = await req.json();
+  const { sessionId, tattooImageUrl, bodyPhotoUrl, compositeUrl, placementText, overlay: rawOverlay, surface: rawSurface } = await req.json();
 
   if (!sessionId) {
     return Response.json({ error: "sessionId is required" }, { status: 400 });
@@ -124,7 +125,10 @@ export async function POST(req: NextRequest) {
 
     const overlay = parseOverlay(rawOverlay);
     imageAspect = overlay?.imageAspect;
-    const surface = classifySurface(placementText ?? "");
+    // Photo mode has no placement text, so the client sends the surface
+    // staff confirmed (Body / Hand / Face) — otherwise every hand or face
+    // placement silently got the flat-body prompt.
+    const surface = isSurfaceType(rawSurface) ? rawSurface : classifySurface(placementText ?? "");
     prompt = surface === "flat" ? buildCompositePrompt(overlay) : buildCompositePromptForComplexAnatomy(surface, overlay);
   } else {
     // ── Standard mode: separate tattoo + optional body photo ────────────

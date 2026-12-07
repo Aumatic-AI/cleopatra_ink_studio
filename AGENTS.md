@@ -253,6 +253,11 @@ tattoo's size and position. The editor also sends the overlay's center,
 size and rotation as fractions of the photo, and the composite prompt states
 them as grid coordinates. `createKeiTask` falls back to 1:1 if KEI ever
 rejects a non-square ratio.
+The hand/face composite prompts are chosen by a `surface` the Placement page
+sends (Body / Hand / Face chips, pre-selected from the session's body area via
+`classifySurface()`) — photo mode has no placement text to classify, so
+without it every hand/face placement got the flat-body prompt.
+`classifySurface()` matches whole words only ("forearm" is not "ear").
 
 Every generated design/placement row is tagged with which model made it
 (`tattoo_designs.generation_model`, `placements.generation_model`,

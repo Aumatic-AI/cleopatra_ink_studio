@@ -9,6 +9,10 @@ import type { PlacementResult } from "@/store/app-store";
 import CameraCapture from "@/components/camera/CameraCapture";
 import TattooPlacementEditor from "@/components/placement/TattooPlacementEditor";
 import type { PlacementOverlay } from "@/components/placement/TattooPlacementEditor";
+import { classifySurface, SURFACE_TYPES } from "@/lib/prompts-test";
+import type { SurfaceType } from "@/lib/prompts-test";
+
+const SURFACE_LABELS: Record<SurfaceType, string> = { flat: "Body", hand: "Hand", face: "Face" };
 import { uploadPhotoDirect, uploadBase64Direct } from "@/lib/browser-upload";
 import { resolveImageSrc } from "@/lib/image-src";
 import { getModelLabel } from "@/lib/model-labels";
@@ -128,6 +132,7 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
     customerId,
     placementText,
     setPlacementText,
+    targetBodyArea,
     bodyPhoto,
     setBodyPhoto,
     placementResults,
@@ -154,6 +159,10 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
   // Exact grid position of the tattoo in placementComposite — always set
   // together with it by the editor's onConfirm.
   const [placementOverlay, setPlacementOverlay] = useState<PlacementOverlay | null>(null);
+  // Photo mode's surface type (picks the hand/face vs flat-body prompt).
+  // null = not chosen yet, so it follows the session's body area.
+  const [pickedSurface, setPickedSurface] = useState<SurfaceType | null>(null);
+  const photoSurface: SurfaceType = pickedSurface ?? classifySurface(targetBodyArea);
   // dbId of whichever result tile is currently being finalized
   const [finalizingDbId, setFinalizingDbId] = useState<string | null>(null);
   // Preview tile whose "Use This" was clicked — drives the finalize
@@ -299,6 +308,7 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
           placementText: inputMode === "text" ? placementText : "",
           // Only meaningful alongside the composite it was measured from.
           overlay: compositeUrl && placementOverlay ? placementOverlay : undefined,
+          surface: compositeUrl ? photoSurface : undefined,
         }),
       });
 
@@ -751,6 +761,25 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
                     <img src={placementComposite} alt="Placement composite" className="w-full h-auto object-contain" />
                     <div className="absolute top-2 right-2 bg-success/20 border border-success/40 text-success text-[10px] font-mono px-2 py-0.5 rounded-lg backdrop-blur-sm">
                       ✓ Placement set
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <p className="text-xs font-mono tracking-[0.15em] uppercase text-muted">Placement area</p>
+                    <div className="flex flex-wrap gap-2">
+                      {SURFACE_TYPES.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setPickedSurface(s)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-cinzel border transition-all ${
+                            photoSurface === s
+                              ? "bg-gold text-bg border-gold font-bold"
+                              : "bg-surface border-cleo-border text-muted hover:border-gold/40 hover:text-ink"
+                          }`}
+                        >
+                          {SURFACE_LABELS[s]}
+                        </button>
+                      ))}
                     </div>
                   </div>
                   <button

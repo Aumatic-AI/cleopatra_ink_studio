@@ -9,10 +9,18 @@
 
 export type SurfaceType = "flat" | "face" | "hand";
 
+export const SURFACE_TYPES: readonly SurfaceType[] = ["flat", "hand", "face"];
+
+export function isSurfaceType(v: unknown): v is SurfaceType {
+  return typeof v === "string" && (SURFACE_TYPES as readonly string[]).includes(v);
+}
+
+// Whole-word matches only — a plain substring test used to read "forearm"
+// and "heart" as face placements because both contain "ear".
 export function classifySurface(targetBodyArea: string): SurfaceType {
   const a = (targetBodyArea || "").toLowerCase();
-  if (/face|nose|cheek|forehead|chin|jaw|temple|eyelid|ear/.test(a)) return "face";
-  if (/hand|finger|knuckle|palm|thumb/.test(a)) return "hand";
+  if (/\b(face|nose|cheeks?|forehead|chin|jaw|jawline|temples?|eyelids?|eyebrows?|ears?|earlobes?|lips?)\b/.test(a)) return "face";
+  if (/\b(hands?|fingers?|knuckles?|palms?|thumbs?)\b/.test(a)) return "hand";
   return "flat";
 }
 
