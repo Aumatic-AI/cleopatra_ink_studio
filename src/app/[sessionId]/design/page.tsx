@@ -36,6 +36,7 @@ export default function DesignPage({ params }: { params: Promise<{ sessionId: st
     flowType, setFlowType, reworkMode, setReworkMode, reworkPhoto, setReworkPhoto,
     setPendingGeneration, setIsTextTattoo: setStoreIsTextTattoo,
     setInitialGenerationModel,
+    saveSessionGenSettings,
     sessionId: storeSessionId,
   } = useAppStore();
 
@@ -274,7 +275,9 @@ export default function DesignPage({ params }: { params: Promise<{ sessionId: st
     setFlowType("rework");
     setReworkMode(reworkModeLocal);
     setReworkPhoto(reworkPhotoPreview);
+    setStoreIsTextTattoo(false);
     setInitialGenerationModel(modelChoice);
+    saveSessionGenSettings(sessionId, { isTextTattoo: false, textTattooFont: null, initialGenerationModel: modelChoice });
     setPendingGeneration(true);
     // The chat screen re-reads flow_type from the DB as its source of truth
     // (so reopening a session later still shows the right context) — every
@@ -311,6 +314,11 @@ export default function DesignPage({ params }: { params: Promise<{ sessionId: st
     setFlowType("ai_design");
     setStoreIsTextTattoo(isTextTattoo);
     setInitialGenerationModel(modelChoice);
+    saveSessionGenSettings(sessionId, {
+      isTextTattoo,
+      textTattooFont: isTextTattoo ? useAppStore.getState().textTattooFont : null,
+      initialGenerationModel: modelChoice,
+    });
     setPendingGeneration(true);
     router.push(`/${sessionId}/chat`);
   }

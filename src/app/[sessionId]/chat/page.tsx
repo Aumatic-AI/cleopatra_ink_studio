@@ -3,7 +3,7 @@
 import { Suspense, use, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion } from "framer-motion";
-import { useAppStore } from "@/store/app-store";
+import { useAppStore, DEFAULT_SESSION_GEN_SETTINGS } from "@/store/app-store";
 import type { ModelChoice } from "@/store/app-store";
 import { createSupabaseBrowserClient } from "@/lib/supabase-client";
 import { resolveImageSrc } from "@/lib/image-src";
@@ -64,11 +64,16 @@ function ChatInner({ sessionId }: { sessionId: string }) {
   const {
     flowType, reworkMode, reworkPhoto,
     tattooStyle, tattooDescription, targetBodyArea, selectedColors, referenceImages,
-    isTextTattoo, textTattooFont,
     pendingGeneration, setPendingGeneration,
-    initialGenerationModel,
+    genSettingsBySession,
     persistDesigns, selectDesign, finalizeReworkSession,
   } = useAppStore();
+
+  // This session's own Design-page settings, looked up by the route's
+  // sessionId — never the shared global store values, which can belong to
+  // whichever session was open before this one (see SessionGenSettings).
+  const genSettings = genSettingsBySession[sessionId] ?? DEFAULT_SESSION_GEN_SETTINGS;
+  const { isTextTattoo, textTattooFont, initialGenerationModel } = genSettings;
 
   const [loading, setLoading] = useState(true);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -95,10 +100,15 @@ function ChatInner({ sessionId }: { sessionId: string }) {
   const messageEpochRef = useRef<Record<string, number>>({});
   // Chat's own model choice for refinements — two-way only, no "both": one
   // small batch isn't worth splitting between models the way a fresh
-  // 5-image batch is. Starts on whichever model won the first batch.
-  const [refinementModel, setRefinementModel] = useState<Exclude<ModelChoice, "both">>(
+  // 5-image batch is. Starts on the model picked on the Design page, or
+  // nano-banana-pro when that was "both".
+  const [pickedRefinementModel, setRefinementModel] = useState<Exclude<ModelChoice, "both">>(
     initialGenerationModel === "both" ? "nano-banana-pro" : initialGenerationModel
   );
+  // Text Tattoo sessions always generate with nano-banana-pro (the server
+  // enforces this too) — so the composer shows and sends exactly that,
+  // instead of offering a GPT choice that would be silently ignored.
+  const refinementModel: Exclude<ModelChoice, "both"> = isTextTattoo ? "nano-banana-pro" : pickedRefinementModel;
   const [finalizeToast, setFinalizeToast] = useState(false);
   // Authoritative session context — read from the DB, not just the in-memory
   // store, so reopening a session later (e.g. "Continue Design" from history)
@@ -947,16 +957,19 @@ function ChatInner({ sessionId }: { sessionId: string }) {
               <div ref={modelRef} className="relative flex-shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIsModelOpen((v) => !v)}
-                  className="h-9 px-3 rounded-lg bg-bg border border-cleo-border hover:border-gold/50 text-ink flex items-center gap-1.5 transition-colors cursor-pointer"
-                  title="Model used for this refinement"
+                  onClick={() => { if (!isTextTattoo) setIsModelOpen((v) => !v); }}
+                  disabled={isTextTattoo}
+                  className={`h-9 px-3 rounded-lg bg-bg border border-cleo-border text-ink flex items-center gap-1.5 transition-colors ${
+                    isTextTattoo ? "opacity-70 cursor-not-allowed" : "hover:border-gold/50 cursor-pointer"
+                  }`}
+                  title={isTextTattoo ? "Text tattoos always use Nano Banana Pro" : "Model used for this refinement"}
                 >
                   <span className="text-[11px] font-mono font-bold">{getModelLabel(refinementModel)}</span>
                   <svg className={`w-3 h-3 text-muted transition-transform ${isModelOpen ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                   </svg>
                 </button>
-                {isModelOpen && (
+                {isModelOpen && !isTextTattoo && (
                   <div className="absolute bottom-full mb-2 left-0 bg-surface-2 border border-cleo-border rounded-xl shadow-2xl overflow-hidden z-10 min-w-[10rem]">
                     <p className="px-3 pt-2.5 pb-1.5 text-[9px] font-mono uppercase tracking-widest text-muted/60 border-b border-cleo-border">Model</p>
                     {(["nano-banana-pro", "gpt-image-2-image-to-image"] as const).map((m) => (
