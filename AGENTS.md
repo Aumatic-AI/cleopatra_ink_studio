@@ -245,14 +245,27 @@ same tab — a Text Tattoo session's forced nano-banana-pro silently overrode
 GPT choices in unrelated sessions. In a Text Tattoo session Chat's model
 picker is locked to nano-banana-pro, matching what the server enforces.
 
-**Placement output keeps the body photo's shape and the editor's exact
-position.** `/api/placement` asks each model for the supported aspect ratio
-closest to the body photo (`closestKeiAspectRatio()` in `kei-api.ts`)
-instead of a forced 1:1, which used to crop/squash the photo and shift the
-tattoo's size and position. The editor also sends the overlay's center,
-size and rotation as fractions of the photo, and the composite prompt states
-them as grid coordinates. `createKeiTask` falls back to 1:1 if KEI ever
-rejects a non-square ratio.
+**Photo-mode Placement never lets the AI decide where the tattoo goes —
+it only sees a close-up patch, which is pasted back at the exact spot.**
+Given the whole photo (even with the composite, grid coordinates in the
+prompt, and the right aspect ratio), both models re-placed the tattoo at
+their own size, position and angle — they redraw the entire image, so no
+prompt can pin pixels. `src/lib/placement-patch.ts` (browser canvas) instead
+cuts a square around the tattoo with the design drawn in at the editor's
+exact geometry (`renderPatchInput`), `/api/placement` sends only that patch
+(`patchUrl`, `buildPatchPrompt` — realism only, 1:1 in and out), and each
+result is pasted back into the untouched original photo at the same
+rectangle, color-matched and feather-masked to the tattoo area
+(`compositePatchResult`). Every pixel outside the tattoo stays the original
+photo. A third, no-AI result (`renderExactPreview`, model tag
+`exact-overlay`) is always added so staff have one preview that matches the
+editor exactly even if both AI versions fail. The patch geometry is saved in
+localStorage (`savePatchContext`) so a reload mid-generation can still paste
+results back. Don't go back to sending the whole photo for photo mode — the
+whole-photo composite path (with `closestKeiAspectRatio()` and the grid
+coordinates prompt) remains only as the fallback for a tattoo too large to
+fit a patch (`computePatchRegion` returns null). `createKeiTask` falls back
+to 1:1 if KEI ever rejects a non-square ratio.
 The hand/face composite prompts are chosen by a `surface` the Placement page
 sends (Body / Hand / Face chips, pre-selected from the session's body area via
 `classifySurface()`) — photo mode has no placement text to classify, so
@@ -330,7 +343,7 @@ and the session-flow pages are reached by both roles.
 | `POST /api/generate-rework` | Same job/poll pattern, for the Rework (cover-up/extend) flow. Prompts in `src/lib/prompts-rework.ts`. Accepts `modelChoice`, same three values as `/api/generate`. |
 | `POST /api/generate-flash` | Isolates the finalized design onto a plain white background (the "sticker" version used for Rework stencils). Same job/poll pattern. |
 | `GET /api/generation-status` | Generic poll endpoint for any of the three generate routes and `/api/placement` — takes `sessionId` (an arbitrary job key), returns job/slot state. |
-| `POST /api/placement` | Starts body-placement composite generation — one job, two slots, one per model in `PLACEMENT_MODELS` (no staff choice, see Model Choice in Architecture Notes). Job/poll pattern. Prompts currently from `src/lib/prompts-test.ts` (minimal-prompt experiment). |
+| `POST /api/placement` | Starts body-placement composite generation — one job, two slots, one per model in `PLACEMENT_MODELS` (no staff choice, see Model Choice in Architecture Notes). Job/poll pattern. Photo mode sends `patchUrl` (a close-up the browser pastes back — see the placement-patch note in Architecture Notes); text mode sends `tattooImageUrl` only. Prompts currently from `src/lib/prompts-test.ts` (minimal-prompt experiment). |
 | `POST /api/upload-ref` | Uploads base64 to Supabase Storage server-side. `prefix`: `"refs"` or `"designs"`. Prefer the browser-side `src/lib/browser-upload.ts` for new code — see the Node/Supabase note above. |
 | `POST /api/enhance-prompt` | Calls OpenAI GPT-4o-mini to generate 3 enhanced tattoo description variations from raw staff input. Requires `OPENAI_API_KEY`. |
 | `GET /api/pinterest/search` | Pinterest reference-image search |
@@ -387,6 +400,7 @@ role (used in API routes for privileged operations) bypasses RLS entirely.
 - `src/lib/prompts.ts` — AI Design + Rework's original prompt builders. `STYLE_PROMPT_DESCRIPTORS` maps 70+ styles to visual language. Unified entry: `buildTattooPrompt(desc, style, hasRefs, refinement?, colors?, bodyArea?, isTextTattoo?, textTattooDetails?, referenceCount?)`.
 - `src/lib/prompts-rework.ts` — deliberately minimal Rework prompts (see Architecture Notes)
 - `src/lib/prompts-test.ts` — deliberately minimal Placement prompts, currently in use by `/api/placement` as an experiment against the composite-mode prompts in `prompts.ts`
+- `src/lib/placement-patch.ts` — browser-side patch pipeline for photo-mode Placement: cut a close-up around the tattoo, paste the AI result back at the exact spot, plus the no-AI exact preview (see Architecture Notes)
 - `src/lib/kei-api.ts` — KEI HTTP client: `createKeiTask`, `waitForKeiTask`, `KeiTaskFailedError`, `KeiCreditsError`; also re-exports `buildTattooPrompt` from `prompts.ts`
 - `src/lib/generation-jobs.ts` — the start-job/poll job tracker, backed by `generation_jobs`/`generation_job_slots` (see Architecture Notes)
 - `src/lib/session-storage-cleanup.ts` — deletes every file under `{sessionId}/` in `session-assets`; shared by the one-off hard-delete route and the scheduled purge

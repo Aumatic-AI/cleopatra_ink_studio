@@ -53,6 +53,14 @@ function describeOverlay(o?: OverlayPosition): string {
   return ` In Image 1 the tattoo is centered ${pct(o.centerX)} from the left and ${pct(o.centerY)} from the top, ${pct(o.width)} of the image width and ${pct(o.height)} of its height${rotated}.`;
 }
 
+// ── Patch mode — the AI only sees a close-up around the tattoo, which the
+// browser then pastes back into the original photo at the exact spot (see
+// src/lib/placement-patch.ts). So this only asks for realism, never placement.
+export function buildPatchPrompt(surface: SurfaceType): string {
+  const curves = surface === "flat" ? "" : `, following the ${surface}'s natural curves`;
+  return `This is a close-up photo of skin with a tattoo design laid over it. Make it look like a real, healed tattoo inked into the skin — natural ink texture, matching the skin's lighting and contours${curves}. Keep the tattoo's exact position, size, angle and design, and keep the rest of the photo unchanged.`;
+}
+
 // ── Composite mode — flat body parts (arm, back, chest, leg, etc.) ──
 export function buildCompositePrompt(overlay?: OverlayPosition): string {
   return `Image 1 is a body photo with a tattoo design overlaid at the exact spot and size it should be inked. Image 2 is the clean tattoo design. Image 3 is the original body photo.${describeOverlay(overlay)} Render a realistic photo of the tattoo naturally inked onto the skin, keeping exactly that position, size, and angle — same pose, background, and crop as Image 3.`;
