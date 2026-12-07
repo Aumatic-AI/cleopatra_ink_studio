@@ -6,6 +6,7 @@ import {
   buildPlacementPrompt,
   buildCompositePrompt,
   buildCompositePromptForComplexAnatomy,
+  buildPatchPrompt,
   classifySurface,
   isSurfaceType,
 } from "@/lib/prompts-test";
@@ -101,13 +102,13 @@ export async function POST(req: NextRequest) {
   // tattooImageUrl / bodyPhotoUrl / compositeUrl are already-hosted Supabase
   // URLs — the browser uploads them directly before calling this route,
   // since uploading TO Supabase from this server is unreliable.
-  const { sessionId, tattooImageUrl, bodyPhotoUrl, compositeUrl, placementText, overlay: rawOverlay, surface: rawSurface } = await req.json();
+  const { sessionId, tattooImageUrl, bodyPhotoUrl, compositeUrl, patchUrl, placementText, overlay: rawOverlay, surface: rawSurface } = await req.json();
 
   if (!sessionId) {
     return Response.json({ error: "sessionId is required" }, { status: 400 });
   }
-  if (!tattooImageUrl && !compositeUrl) {
-    return Response.json({ error: "tattooImageUrl or compositeUrl is required" }, { status: 400 });
+  if (!tattooImageUrl && !compositeUrl && !patchUrl) {
+    return Response.json({ error: "tattooImageUrl, compositeUrl or patchUrl is required" }, { status: 400 });
   }
 
   let prompt: string;
@@ -116,9 +117,19 @@ export async function POST(req: NextRequest) {
   // supported shape to) this instead of a forced square. Undefined → 1:1.
   let imageAspect: number | undefined;
 
-  // ── Composite mode: user manually positioned the tattoo ──────────────
-  // Sends 3 images: composite (position) + tattoo design (detail) + body photo (skin/light)
-  if (compositeUrl) {
+  // ── Patch mode: a square close-up around the tattoo ─────────────────
+  // The browser pastes each result back into the original photo at the
+  // exact spot staff placed it (src/lib/placement-patch.ts), so the model
+  // only has to make the ink look real — it never decides the placement.
+  // Square in, square out: 1:1 is what the paste-back expects.
+  if (patchUrl) {
+    inputUrls = [patchUrl as string];
+    imageAspect = 1;
+    prompt = buildPatchPrompt(isSurfaceType(rawSurface) ? rawSurface : "flat");
+  } else if (compositeUrl) {
+    // ── Composite mode: user manually positioned the tattoo ────────────
+    // Whole-photo fallback for when the tattoo is too large for a patch.
+    // Sends 3 images: composite (position) + tattoo design (detail) + body photo (skin/light)
     inputUrls = [compositeUrl];
     if (tattooImageUrl) inputUrls.push(tattooImageUrl as string);
     if (bodyPhotoUrl) inputUrls.push(bodyPhotoUrl as string);

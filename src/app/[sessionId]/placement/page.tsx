@@ -12,7 +12,18 @@ import type { PlacementOverlay } from "@/components/placement/TattooPlacementEdi
 import { classifySurface, SURFACE_TYPES } from "@/lib/prompts-test";
 import type { SurfaceType } from "@/lib/prompts-test";
 
-const SURFACE_LABELS: Record<SurfaceType, string> = { flat: "Body", hand: "Hand", face: "Face" };
+import {
+  loadImage,
+  computePatchRegion,
+  renderPatchInput,
+  compositePatchResult,
+  renderExactPreview,
+  savePatchContext,
+  loadPatchContext,
+  clearPatchContext,
+  EXACT_PREVIEW_MODEL,
+} from "@/lib/placement-patch";
+import type { PatchRegion } from "@/lib/placement-patch";
 import { uploadPhotoDirect, uploadBase64Direct } from "@/lib/browser-upload";
 import { resolveImageSrc } from "@/lib/image-src";
 import { getModelLabel } from "@/lib/model-labels";
@@ -37,6 +48,8 @@ const QUICK_PLACEMENTS = [
   "Thigh",
   "Behind the ear",
 ];
+
+const SURFACE_LABELS: Record<SurfaceType, string> = { flat: "Body", hand: "Hand", face: "Face" };
 
 const FINALIZE_COMMENT_MAX_LENGTH = 1000;
 
@@ -91,6 +104,38 @@ async function watchPlacementJob(sessionId: string): Promise<PlacementSlotOutcom
       return { model: slot.model, imageBase64: slot.imageBase64 };
     });
   }
+}
+
+// Photo mode only. Pastes each AI patch back into the original photo at the
+// exact spot it was cut from (region null = whole-photo fallback, results
+// are already full photos), then appends the no-AI "Exact" preview — so the
+// staff always have one preview that matches the editor exactly, even when
+// both AI versions fail.
+async function finishPhotoOutcomes(
+  outcomes: PlacementSlotOutcome[],
+  bodyImg: HTMLImageElement,
+  tattooImg: HTMLImageElement,
+  overlay: PlacementOverlay,
+  region: PatchRegion | null
+): Promise<PlacementSlotOutcome[]> {
+  const finished: PlacementSlotOutcome[] = [];
+  for (const outcome of outcomes) {
+    if ("error" in outcome || !region) {
+      finished.push(outcome);
+      continue;
+    }
+    try {
+      finished.push({ model: outcome.model, imageBase64: await compositePatchResult(bodyImg, outcome.imageBase64, overlay, region) });
+    } catch (err) {
+      finished.push({ model: outcome.model, error: `Couldn't place this preview on the photo: ${(err as Error).message}` });
+    }
+  }
+  try {
+    finished.push({ model: EXACT_PREVIEW_MODEL, imageBase64: renderExactPreview(bodyImg, tattooImg, overlay) });
+  } catch (err) {
+    console.warn("[placement] exact preview failed:", err);
+  }
+  return finished;
 }
 
 // Shared by the fresh-generate path and the resume-on-reload path: uploads
@@ -230,21 +275,49 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
       }
       if (!cancelled && status.found && !status.done) {
         generatePlacement();
-        const outcomes = await watchPlacementJob(sessionId);
+        let outcomes = await watchPlacementJob(sessionId);
         if (cancelled) return;
-        const { results, firstError } = await persistPlacementOutcomes(outcomes, sessionId, persistPlacement);
-        finishPlacement(results);
-        if (results.length === 0) {
-          if (firstError?.code === "insufficient_credits") setCreditsError(true);
-          setError(firstError?.message ?? "Placement generation failed");
-        } else if (firstError) {
-          setError(`One version failed to generate: ${firstError.message}`);
+        // A photo-mode job's results still need pasting back into the photo
+        // — the geometry for that was saved locally when it started.
+        const patchCtx = loadPatchContext(sessionId);
+        if (patchCtx) {
+          try {
+            const [bodyImg, tattooImg] = await Promise.all([loadImage(patchCtx.bodyPhotoUrl), loadImage(patchCtx.tattooImageUrl)]);
+            outcomes = await finishPhotoOutcomes(outcomes, bodyImg, tattooImg, patchCtx.overlay, patchCtx.region);
+          } catch (err) {
+            // Don't save un-pasted close-ups as if they were full previews.
+            if (patchCtx.region) outcomes = [{ error: `Couldn't load the photo to finish the preview: ${(err as Error).message}` }];
+          }
+          clearPatchContext(sessionId);
         }
+        if (cancelled) return;
+        const { results, firstError } = await persistPlacementOutcomes(outcomes, sessionId, persistPlacement, {
+          bodyPhotoUrl: patchCtx?.bodyPhotoUrl,
+        });
+        finishPlacement(results);
+        reportOutcome(results, firstError);
       }
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, hydrateFromSession]);
+
+  // One place for "what went wrong" after a generation, fresh or resumed.
+  // The no-AI Exact preview doesn't count as a success for this — if every
+  // AI version failed, staff still need to know why.
+  function reportOutcome(results: PlacementResult[], firstError: { message: string; code?: string } | null) {
+    const aiCount = results.filter((r) => r.model !== EXACT_PREVIEW_MODEL).length;
+    if (!firstError && aiCount > 0) return;
+    if (firstError?.code === "insufficient_credits") {
+      setCreditsError(true);
+      setError(SERVICE_UNAVAILABLE_MSG);
+      return;
+    }
+    const message = firstError?.message ?? "Placement generation failed";
+    if (results.length === 0) setError(message);
+    else if (aiCount === 0) setError(`The AI previews failed to generate (${message}). The exact preview is still shown below.`);
+    else setError(`One version failed to generate: ${message}`);
+  }
 
   useEffect(() => {
     if (!hydrating) return;
@@ -285,16 +358,29 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
       // URLs, same fix already applied everywhere else in the app.
       let bodyPhotoUrl: string | undefined;
       let compositeUrl: string | undefined;
+      let patchUrl: string | undefined;
+      // Photo mode: what's needed to paste the AI's close-ups back.
+      let photoJob: { bodyImg: HTMLImageElement; tattooImg: HTMLImageElement; overlay: PlacementOverlay; region: PatchRegion | null } | null = null;
 
-      if (isPhotoMode && placementComposite) {
-        // Send the composite (positioned overlay) for exact placement reference
-        compositeUrl = await uploadBase64Direct(placementComposite, sessionId, "composites");
-        // Also send the body photo so the AI has 3 images: composite + design + skin
-        if (bodyPhoto) {
-          bodyPhotoUrl = await uploadPhotoDirect(bodyPhoto, sessionId, "body");
-        }
-      } else if (isPhotoMode && bodyPhoto) {
+      clearPatchContext(sessionId);
+      if (isPhotoMode && placementComposite && placementOverlay && bodyPhoto) {
+        const [bodyImg, tattooImg] = await Promise.all([loadImage(bodyPhoto), loadImage(tattooImageUrl)]);
         bodyPhotoUrl = await uploadPhotoDirect(bodyPhoto, sessionId, "body");
+        // Normal case: only a close-up around the tattoo goes to the AI, and
+        // the result is pasted back at the exact spot (see placement-patch.ts).
+        const region = computePatchRegion(placementOverlay, bodyImg.naturalWidth, bodyImg.naturalHeight);
+        if (region) {
+          patchUrl = await uploadBase64Direct(renderPatchInput(bodyImg, tattooImg, placementOverlay, region), sessionId, "patches");
+        } else {
+          // Tattoo too large for a close-up — whole-photo composite instead.
+          compositeUrl = await uploadBase64Direct(placementComposite, sessionId, "composites");
+        }
+        photoJob = { bodyImg, tattooImg, overlay: placementOverlay, region };
+        savePatchContext(sessionId, { bodyPhotoUrl, tattooImageUrl, overlay: placementOverlay, region });
+      } else if (isPhotoMode && placementComposite) {
+        // Defensive: composite without its overlay data — old whole-photo path.
+        compositeUrl = await uploadBase64Direct(placementComposite, sessionId, "composites");
+        if (bodyPhoto) bodyPhotoUrl = await uploadPhotoDirect(bodyPhoto, sessionId, "body");
       }
 
       const res = await fetch("/api/placement", {
@@ -305,37 +391,30 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
           tattooImageUrl,
           bodyPhotoUrl,
           compositeUrl,
+          patchUrl,
           placementText: inputMode === "text" ? placementText : "",
           // Only meaningful alongside the composite it was measured from.
           overlay: compositeUrl && placementOverlay ? placementOverlay : undefined,
-          surface: compositeUrl ? photoSurface : undefined,
+          surface: compositeUrl || patchUrl ? photoSurface : undefined,
         }),
       });
 
       const startJson = await res.json();
       if (!res.ok) throw new Error(startJson.error ?? "Placement generation failed to start");
 
-      const outcomes = await watchPlacementJob(sessionId);
+      let outcomes = await watchPlacementJob(sessionId);
+      if (photoJob) {
+        outcomes = await finishPhotoOutcomes(outcomes, photoJob.bodyImg, photoJob.tattooImg, photoJob.overlay, photoJob.region);
+      }
+      clearPatchContext(sessionId);
       const { results, firstError } = await persistPlacementOutcomes(outcomes, sessionId, persistPlacement, {
         placementText: inputMode === "text" ? placementText : undefined,
         bodyPhotoUrl: bodyPhotoUrl ?? compositeUrl,
       });
       finishPlacement(results);
-
-      if (results.length === 0) {
-        if (firstError?.code === "insufficient_credits") {
-          setCreditsError(true);
-          setError(SERVICE_UNAVAILABLE_MSG);
-        } else {
-          setError(firstError?.message ?? "Placement generation failed");
-        }
-        return;
-      }
-      // Partial success (one model failed, the other worked) — show what we
-      // have but still surface the failure so staff knows one model dropped.
-      if (firstError) {
-        setError(`One version failed to generate: ${firstError.message}`);
-      }
+      // Partial success (one model failed, the other worked) still shows what
+      // we have, but surfaces the failure so staff knows one version dropped.
+      reportOutcome(results, firstError);
     } catch (err) {
       setError((err as Error).message);
       finishPlacement([]);
