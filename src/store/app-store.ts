@@ -34,6 +34,29 @@ export interface DesignVariant {
 
 export type ModelChoice = "nano-banana-pro" | "gpt-image-2-image-to-image" | "both";
 
+// The generation settings picked on the Design page, remembered per session.
+// isTextTattoo / textTattooFont / initialGenerationModel used to live only
+// as single global store values, so they leaked into whichever session was
+// opened next in the same tab (e.g. a Text Tattoo session's "always
+// nano-banana-pro" rule silently overriding a GPT choice in an unrelated
+// session), and were lost or stale after a reload. Chat reads these by its
+// own route sessionId instead. Browser-local only (no DB column) — a session
+// with no entry here falls back to the defaults below.
+export interface SessionGenSettings {
+  isTextTattoo: boolean;
+  textTattooFont: string | null;
+  initialGenerationModel: ModelChoice;
+}
+
+export const DEFAULT_SESSION_GEN_SETTINGS: SessionGenSettings = {
+  isTextTattoo: false,
+  textTattooFont: null,
+  initialGenerationModel: "both",
+};
+
+// Only the most recent sessions are kept, so localStorage can't grow forever.
+const MAX_SESSION_GEN_SETTINGS = 50;
+
 // One placement generation attempt now produces one result per model (see
 // AGENTS.md) — this is one of those results, tagged with which model made it.
 export interface PlacementResult {
@@ -80,6 +103,8 @@ interface AppState {
   // Chat reads this once for that first generation, then uses its own local
   // (two-option, no "both") selector for every refinement after that.
   initialGenerationModel: ModelChoice;
+  // Per-session copy of the three settings above — see SessionGenSettings.
+  genSettingsBySession: Record<string, SessionGenSettings>;
 
   // Placement step
   placementText: string;
@@ -110,6 +135,7 @@ interface AppState {
   setPendingGeneration: (pending: boolean) => void;
   setInitialGenerationModel: (choice: ModelChoice) => void;
   setIsTextTattoo: (value: boolean) => void;
+  saveSessionGenSettings: (sessionId: string, settings: SessionGenSettings) => void;
   addReferenceImage: (url: string) => void;
   removeReferenceImage: (index: number) => void;
   replaceReferenceImage: (oldUrl: string, newUrl: string) => void;
@@ -157,6 +183,7 @@ const defaultState = {
   reworkPhoto: null as string | null,
   pendingGeneration: false,
   initialGenerationModel: "both" as ModelChoice,
+  genSettingsBySession: {} as Record<string, SessionGenSettings>,
   referenceImages: [],
   selectedColors: [] as string[],
   generatedDesigns: [],
@@ -292,6 +319,14 @@ export const useAppStore = create<AppState>()(
   setInitialGenerationModel: (choice) => set({ initialGenerationModel: choice }),
 
   setIsTextTattoo: (value) => set({ isTextTattoo: value }),
+
+  saveSessionGenSettings: (sessionId, settings) =>
+    set((s) => {
+      if (!sessionId) return {};
+      const rest = Object.entries(s.genSettingsBySession).filter(([id]) => id !== sessionId);
+      const kept = rest.slice(Math.max(0, rest.length - (MAX_SESSION_GEN_SETTINGS - 1)));
+      return { genSettingsBySession: Object.fromEntries([...kept, [sessionId, settings]]) };
+    }),
 
   generateDesigns: () =>
     set((s) => ({
@@ -593,7 +628,18 @@ export const useAppStore = create<AppState>()(
       : [];
     const placementTextSource = finalizedPlacement ?? latestWithComposite;
 
+    // Switching to a different session — never carry the previous session's
+    // Text Tattoo flag / model choice over into this one.
+    const switchingSession = get().sessionId !== sessionId;
+
     set({
+      ...(switchingSession
+        ? {
+            isTextTattoo: DEFAULT_SESSION_GEN_SETTINGS.isTextTattoo,
+            textTattooFont: DEFAULT_SESSION_GEN_SETTINGS.textTattooFont,
+            initialGenerationModel: DEFAULT_SESSION_GEN_SETTINGS.initialGenerationModel,
+          }
+        : {}),
       sessionId,
       customerId: session.user_id ?? null,
       customerName: user?.first_name ?? get().customerName,
@@ -640,6 +686,7 @@ export const useAppStore = create<AppState>()(
         placementText: state.placementText,
         placementResults: state.placementResults,
         initialGenerationModel: state.initialGenerationModel,
+        genSettingsBySession: state.genSettingsBySession,
         sessionStatus: state.sessionStatus,
         hydratedSessionId: state.hydratedSessionId,
       }),

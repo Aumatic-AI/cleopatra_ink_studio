@@ -36,6 +36,39 @@ export type KeiModel = "gpt-image-2-image-to-image" | "nano-banana-pro";
 
 export interface CreateKeiTaskOptions {
   model?: KeiModel;
+  // Output aspect ratio as KEI expects it ("3:4", "9:16", ...). Defaults to
+  // "1:1". Use closestKeiAspectRatio() to pick a supported value.
+  aspectRatio?: string;
+}
+
+const DEFAULT_ASPECT_RATIO = "1:1";
+
+// Output shapes each model is asked for. nano-banana-pro (Gemini 3 Pro
+// Image) supports the full set; gpt-image is kept to the three shapes GPT
+// image models have always supported. Anything KEI rejects anyway falls back
+// to 1:1 inside createKeiTask, so this list can't break a generation.
+const SUPPORTED_ASPECT_RATIOS: Record<KeiModel, readonly string[]> = {
+  "nano-banana-pro": ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
+  "gpt-image-2-image-to-image": ["1:1", "2:3", "3:2"],
+};
+
+// Picks the supported output aspect ratio closest to `ratio` (width/height).
+// Placement uses this so a portrait body photo comes back portrait, instead
+// of being forced into a square — which used to crop or squash the photo and
+// shift the tattoo's size and position away from what staff placed.
+export function closestKeiAspectRatio(ratio: number | undefined, model: KeiModel): string {
+  if (!ratio || !Number.isFinite(ratio) || ratio <= 0) return DEFAULT_ASPECT_RATIO;
+  let best = DEFAULT_ASPECT_RATIO;
+  let bestDiff = Infinity;
+  for (const option of SUPPORTED_ASPECT_RATIOS[model]) {
+    const [w, h] = option.split(":").map(Number);
+    const diff = Math.abs(Math.log(ratio) - Math.log(w / h));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = option;
+    }
+  }
+  return best;
 }
 
 export async function createKeiTask(
@@ -43,7 +76,25 @@ export async function createKeiTask(
   inputUrls: string[],
   options: CreateKeiTaskOptions = {}
 ): Promise<string> {
-  const model = options.model ?? "gpt-image-2-image-to-image";
+  const aspectRatio = options.aspectRatio ?? DEFAULT_ASPECT_RATIO;
+  try {
+    return await createKeiTaskOnce(prompt, inputUrls, options.model ?? "gpt-image-2-image-to-image", aspectRatio);
+  } catch (err) {
+    // Safety net: if a non-square request is rejected for any reason other
+    // than credits, retry with the long-standing 1:1 setting rather than fail
+    // the generation outright.
+    if (err instanceof KeiCreditsError || aspectRatio === DEFAULT_ASPECT_RATIO) throw err;
+    console.warn(`[kei createTask] aspect_ratio ${aspectRatio} rejected (${(err as Error).message}) — retrying with ${DEFAULT_ASPECT_RATIO}`);
+    return createKeiTaskOnce(prompt, inputUrls, options.model ?? "gpt-image-2-image-to-image", DEFAULT_ASPECT_RATIO);
+  }
+}
+
+async function createKeiTaskOnce(
+  prompt: string,
+  inputUrls: string[],
+  model: KeiModel,
+  aspectRatio: string
+): Promise<string> {
 
   // nano-banana-pro (Gemini 3 Pro Image) uses `image_input`; gpt-image uses `input_urls`.
   const input =
@@ -51,11 +102,11 @@ export async function createKeiTask(
       ? {
           prompt,
           image_input: inputUrls,
-          aspect_ratio: "1:1",
+          aspect_ratio: aspectRatio,
           resolution: "1K",
           output_format: "png",
         }
-      : { prompt, input_urls: inputUrls, aspect_ratio: "1:1", resolution: "1K" };
+      : { prompt, input_urls: inputUrls, aspect_ratio: aspectRatio, resolution: "1K" };
 
   const body = { model, input };
 
