@@ -8,6 +8,7 @@ import { useAppStore } from "@/store/app-store";
 import type { PlacementResult } from "@/store/app-store";
 import CameraCapture from "@/components/camera/CameraCapture";
 import TattooPlacementEditor from "@/components/placement/TattooPlacementEditor";
+import type { PlacementOverlay } from "@/components/placement/TattooPlacementEditor";
 import { uploadPhotoDirect, uploadBase64Direct } from "@/lib/browser-upload";
 import { resolveImageSrc } from "@/lib/image-src";
 import { getModelLabel } from "@/lib/model-labels";
@@ -150,6 +151,9 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
   const [creditsError, setCreditsError] = useState(false);
   // Composite from the interactive placement editor (base64 data URL)
   const [placementComposite, setPlacementComposite] = useState<string | null>(null);
+  // Exact grid position of the tattoo in placementComposite — always set
+  // together with it by the editor's onConfirm.
+  const [placementOverlay, setPlacementOverlay] = useState<PlacementOverlay | null>(null);
   // dbId of whichever result tile is currently being finalized
   const [finalizingDbId, setFinalizingDbId] = useState<string | null>(null);
   // Preview tile whose "Use This" was clicked — drives the finalize
@@ -293,6 +297,8 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
           bodyPhotoUrl,
           compositeUrl,
           placementText: inputMode === "text" ? placementText : "",
+          // Only meaningful alongside the composite it was measured from.
+          overlay: compositeUrl && placementOverlay ? placementOverlay : undefined,
         }),
       });
 
@@ -730,7 +736,7 @@ export default function PlacementPage({ params }: { params: Promise<{ sessionId:
                   <TattooPlacementEditor
                     bodyPhotoUrl={bodyPhoto}
                     tattooImageUrl={selectedDesign.imageUrl}
-                    onConfirm={(composite) => setPlacementComposite(composite)}
+                    onConfirm={(composite, overlay) => { setPlacementComposite(composite); setPlacementOverlay(overlay); }}
                     onReset={() => { setBodyPhoto(null); setPlacementComposite(null); }}
                   />
                 </motion.div>

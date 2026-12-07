@@ -236,6 +236,24 @@ control:
   model in `PLACEMENT_MODELS`, exactly two slots, one job (see the Stack
   section above on why gpt-image is slot 0).
 
+**These choices are per session, never global.** The Design page saves
+`isTextTattoo`, `textTattooFont` and `initialGenerationModel` into the
+store's `genSettingsBySession[sessionId]` (browser-local, persisted), and
+Chat reads them by its own route `sessionId`. They used to be single global
+store values, which leaked into whichever session was opened next in the
+same tab — a Text Tattoo session's forced nano-banana-pro silently overrode
+GPT choices in unrelated sessions. In a Text Tattoo session Chat's model
+picker is locked to nano-banana-pro, matching what the server enforces.
+
+**Placement output keeps the body photo's shape and the editor's exact
+position.** `/api/placement` asks each model for the supported aspect ratio
+closest to the body photo (`closestKeiAspectRatio()` in `kei-api.ts`)
+instead of a forced 1:1, which used to crop/squash the photo and shift the
+tattoo's size and position. The editor also sends the overlay's center,
+size and rotation as fractions of the photo, and the composite prompt states
+them as grid coordinates. `createKeiTask` falls back to 1:1 if KEI ever
+rejects a non-square ratio.
+
 Every generated design/placement row is tagged with which model made it
 (`tattoo_designs.generation_model`, `placements.generation_model`,
 `generation_job_slots.model`) and shown as a small label via

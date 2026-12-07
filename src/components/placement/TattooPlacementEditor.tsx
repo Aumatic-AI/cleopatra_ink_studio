@@ -4,10 +4,22 @@ import { useRef, useState, useEffect, useCallback, useMemo } from "react";
 import { motion } from "framer-motion";
 import { resolveImageSrc } from "@/lib/image-src";
 
+// Where the tattoo was placed, as fractions (0–1) of the body photo — a grid
+// position that stays valid whatever pixel size the AI renders at. Sent to
+// /api/placement so the prompt can state the exact spot and size.
+export interface PlacementOverlay {
+  imageAspect: number; // body photo width / height
+  centerX: number;     // tattoo center, fraction of photo width from the left
+  centerY: number;     // tattoo center, fraction of photo height from the top
+  width: number;       // tattoo width, fraction of photo width (before rotation)
+  height: number;      // tattoo height, fraction of photo height (before rotation)
+  rotation: number;    // degrees clockwise, normalized to (-180, 180]
+}
+
 interface Props {
   bodyPhotoUrl: string;
   tattooImageUrl: string;
-  onConfirm: (compositeBase64: string) => void;
+  onConfirm: (compositeBase64: string, overlay: PlacementOverlay) => void;
   onReset: () => void;
 }
 
@@ -226,7 +238,17 @@ export default function TattooPlacementEditor({ bodyPhotoUrl, tattooImageUrl, on
       ctx.restore();
 
       const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
-      onConfirm(dataUrl);
+      let normalizedRotation = r % 360;
+      if (normalizedRotation > 180) normalizedRotation -= 360;
+      if (normalizedRotation <= -180) normalizedRotation += 360;
+      onConfirm(dataUrl, {
+        imageAspect: bw / bh,
+        centerX: px / bw,
+        centerY: py / bh,
+        width: tw / bw,
+        height: th / bh,
+        rotation: normalizedRotation,
+      });
     } catch (err) {
       setExportError((err as Error).message ?? "Failed to capture placement. Please try again.");
     } finally {
